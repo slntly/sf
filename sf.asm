@@ -13,8 +13,8 @@ segment readable writeable executable
 
 start:
     mov r12, rsp                ; save initial stack pointer for envp
-    sub rsp, 1600
-    mov rbp, rsp                ; use rbp as base (saves SIB byte in addressing)
+    sub rsp, 3200
+    mov rbp, rsp                ; rbp+0: utsname, rbp+400: sysinfo, rbp+512: file_buf, rbp+1600: out_buf
 
     ; sys_uname(rbp)
     push SYS_UNAME
@@ -28,12 +28,16 @@ start:
     lea rdi, [rbp + 400]
     syscall
 
-    ; --- LINE 1: OS ---
-    xor ebx, ebx                ; line index 0
-    call print_prefix
+    lea rdi, [rbp + 1600]       ; RDI = output buffer cursor
+    mov r13d, tux_art           ; R13 = pointer to current tux line
+    mov r14d, labels            ; R14 = pointer to current label
 
+    ; --- LINE 1: OS ---
+    call add_prefix
+    push rdi
     mov edi, path_os
     call read_file
+    pop rdi
     test eax, eax
     jle .os_fb
 
@@ -52,31 +56,27 @@ start:
 
     add rsi, 11
     cmp byte [rsi], '"'
-    jne .os_end
+    jne .os_copy
     inc rsi
-.os_end:
-    mov rdi, rsi
-.os_find:
-    mov al, [rdi]
+.os_copy:
+    lodsb
     cmp al, '"'
-    je .os_term
+    je .line2
     cmp al, 10
-    jbe .os_term
-    inc rdi
-    jmp .os_find
-.os_term:
-    mov byte [rdi], 0
-    jmp .os_out
+    jbe .line2
+    stosb
+    jmp .os_copy
 .os_fb:
     mov esi, os_str
-.os_out:
-    call print_str
+    call add_str
 
     ; --- LINE 2: HOST ---
-    call print_prefix
-
+.line2:
+    call add_prefix
+    push rdi
     mov edi, path_host
     call read_file
+    pop rdi
     test eax, eax
     jle .host_fb
     mov byte [rbp + rax + 511], 0
@@ -85,36 +85,34 @@ start:
 .host_fb:
     mov esi, unk_str
 .host_out:
-    call print_str
+    call add_str
 
     ; --- LINE 3: KERNEL ---
-    call print_prefix
+    call add_prefix
     lea rsi, [rbp + 130]        ; utsname.release
-    call print_str
+    call add_str
 
     ; --- LINE 4: UPTIME ---
-    call print_prefix
-
-    mov rax, [rbp + 400]        ; sysinfo.uptime
+    call add_prefix
+    mov rax, [rbp + 400]        ; uptime in seconds
     cdq
     mov ecx, 3600
     div rcx
     push rdx
-    call print_uint
+    call add_uint
     mov esi, h_str
-    call print_str
+    call add_str
 
     pop rax
     cdq
     mov ecx, 60
     div rcx
-    call print_uint
-    mov esi, m_str
-    call print_str
+    call add_uint
+    mov al, 'm'
+    stosb
 
     ; --- LINE 5: MEMORY ---
-    call print_prefix
-
+    call add_prefix
     mov r8d, [rbp + 504]        ; mem_unit
     test r8d, r8d
     jnz .mem_ok
@@ -123,29 +121,25 @@ start:
     mov rax, [rbp + 432]        ; totalram
     mul r8
     shr rax, 20
-    mov r9, rax
+    mov r9, rax                 ; r9 = total
 
     mov rax, [rbp + 440]        ; freeram
     add rax, [rbp + 456]        ; + bufferram
     mul r8
-    shr rax, 20
+    shr rax, 20                 ; rax = free
 
-    sub r9, rax                 ; r9 = used, keep total on stack
-    add rax, r9                 ; restore total in rax
-    push rax
-
-    mov rax, r9
-    call print_uint
+    neg rax
+    add rax, r9                 ; rax = total - free (used)
+    call add_uint
     mov esi, slash_str
-    call print_str
-    pop rax
-    call print_uint
+    call add_str
+    xchg rax, r9                ; rax = total
+    call add_uint
     mov esi, mb_str
-    call print_str
+    call add_str
 
     ; --- LINE 6: SHELL ---
-    call print_prefix
-
+    call add_prefix
     mov rcx, [r12]              ; argc
     lea rcx, [r12 + rcx*8 + 16] ; envp
 .env_loop:
@@ -158,17 +152,17 @@ start:
     jne .env_next
 
     add rsi, 6
-    mov rdi, rsi
+    mov rdx, rsi
 .sh_slash:
     lodsb
     test al, al
     jz .sh_done
     cmp al, '/'
     jne .sh_slash
-    mov rdi, rsi
+    mov rdx, rsi
     jmp .sh_slash
 .sh_done:
-    mov rsi, rdi
+    mov rsi, rdx
     jmp .sh_out
 .env_next:
     add rcx, 8
@@ -176,23 +170,33 @@ start:
 .sh_fb:
     mov esi, unk_str
 .sh_out:
-    call print_str
+    call add_str
 
-    ; --- LINE 7: TUX FEET + GENERATED PALETTE ---
-    mov esi, line7
-    call print_str
+; --- LINE 7: TUX FEET + PALETTE ---
+mov rsi, r13                ; points directly to line7 right after tux_art
+call add_str
 
-    mov bl, '0'                 ; generate ANSI 40m..47m in a loop
 .pal_loop:
-    mov [pal_num], bl
     mov esi, pal_tpl
-    call print_str
-    inc bl
-    cmp bl, '8'
+    call add_str
+    inc byte [pal_num]
+    cmp byte [pal_num], '8'
     jb .pal_loop
 
-    mov esi, pal_end
-    call print_str
+    mov esi, c_reset
+    call add_str
+    mov al, 10
+    stosb
+
+    ; Single sys_write for entire buffer
+    lea rsi, [rbp + 1600]
+    mov rdx, rdi
+    sub rdx, rsi
+    push 1
+    pop rdi
+    push SYS_WRITE
+    pop rax
+    syscall
 
     ; sys_exit(0)
     push SYS_EXIT
@@ -204,20 +208,64 @@ start:
 ; HELPERS
 ; ==========================================================
 
-; Prints tux line[ebx] + cyan color + label[ebx] + reset, then increments ebx
-print_prefix:
-    movzx esi, byte [tux_tbl + rbx]
-    add esi, l1
-    call print_str
-    mov esi, c_cyan
-    call print_str
-    movzx esi, byte [lbl_tbl + rbx]
-    add esi, l1
-    call print_str
-    inc ebx
-    mov esi, c_reset
-    jmp print_str
+; Appends newline (if not first line) + *r13 (padded to 14) + cyan + *r14 (padded to 8) + reset
+add_prefix:
+    cmp r13d, tux_art
+    je .no_nl
+    mov al, 10
+    stosb
+.no_nl:
+    mov rdx, rdi
+    mov rsi, r13
+    call add_str
+    mov r13, rsi
 
+    mov ecx, 14
+    call pad_spaces
+
+    mov esi, c_cyan
+    call add_str
+
+    mov rdx, rdi
+    mov rsi, r14
+    call add_str
+    mov r14, rsi
+
+    mov ecx, 8
+    call pad_spaces
+
+    mov esi, c_reset
+    jmp add_str
+
+pad_spaces:
+    sub rcx, rdi
+    add rcx, rdx
+    mov al, ' '
+    rep stosb
+    ret
+
+add_str:
+    lodsb
+    test al, al
+    jz .done
+    stosb
+    jmp add_str
+.done:
+    ret
+
+add_uint:
+    xor edx, edx
+    mov ecx, 10
+    div rcx
+    push rdx
+    test rax, rax
+    jz .print
+    call add_uint
+.print:
+    pop rax
+    add al, '0'
+    stosb
+    ret
 
 read_file:
     push SYS_OPEN
@@ -227,7 +275,7 @@ read_file:
     test eax, eax
     js .err
 
-    mov edi, eax
+    xchg edi, eax
     xor eax, eax
     lea rsi, [rbp + 512]
     mov edx, 1023
@@ -241,75 +289,30 @@ read_file:
 .err:
     ret
 
-print_str:
-    mov rdi, rsi
-    xor eax, eax
-    or ecx, -1
-    repne scasb
-    not ecx
-    dec ecx
-
-    mov edx, ecx
-    push 1
-    pop rdi
-    push SYS_WRITE
-    pop rax
-    syscall
-    ret
-
-print_uint:
-    mov rcx, rsp
-    sub rsp, 32
-    dec rcx
-    mov byte [rcx], 0
-    mov edi, 10
-.div:
-    xor edx, edx
-    div rdi
-    add dl, '0'
-    dec rcx
-    mov [rcx], dl
-    test rax, rax
-    jnz .div
-
-    mov rsi, rcx
-    call print_str
-    add rsp, 32
-    ret
-
 ; ==========================================================
 ; DATA
 ; ==========================================================
-tux_tbl   db 0, l2 - l1, l3 - l1, l4 - l1, l5 - l1, l6 - l1
-lbl_tbl   db s_os - l1, s_host - l1, s_kern - l1, s_up - l1, s_mem - l1, s_sh - l1
+tux_art   db "    .--.", 0
+          db "   |o_o |", 0
+          db "   |\_/ |", 0
+          db "  //   \ \", 0
+          db " (|     | )", 0
+          db "/'\_   _/`\", 0
+          db 10, "\___)=(___/   ", 0
 
-l1        db "    .--.      ", 0
-l2        db 10, "   |o_o |     ", 0
-l3        db 10, "   |\_/ |     ", 0
-l4        db 10, "  //   \ \    ", 0
-l5        db 10, " (|     | )   ", 0
-l6        db 10, "/'\_   _/`\   ", 0
-line7     db 10, "\___)=(___/   ", 0
-
-s_os      db "os      ", 0
-s_host    db "host    ", 0
-s_kern    db "kernel  ", 0
-s_up      db "uptime  ", 0
-s_mem     db "memory  ", 0
-s_sh      db "shell   ", 0
+labels    db "os", 0, "host", 0, "kernel", 0, "uptime", 0, "memory", 0, "shell", 0
 
 c_cyan    db 27, "[1;36m", 0
 c_reset   db 27, "[0m", 0
 pal_tpl   db 27, "[4"
 pal_num   db "0m   ", 0
-pal_end   db 27, "[0m", 10, 0
 
 path_os   db "/etc/os-release", 0
 path_host db "/proc/sys/kernel/hostname", 0
 
-unk_str   db "unknown", 0
 os_str    db "Linux", 0
 mb_str    db " MiB", 0
 slash_str db " / ", 0
 h_str     db "h ", 0
-m_str     db "m", 0
+
+unk_str = os_str
