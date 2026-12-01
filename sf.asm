@@ -19,7 +19,8 @@ start:
     ; sys_uname(rbp)
     push SYS_UNAME
     pop rax
-    mov rdi, rbp
+    push rbp
+    pop rdi
     syscall
 
     ; sys_sysinfo(rbp + 400)
@@ -83,7 +84,7 @@ start:
     lea rsi, [rbp + 512]
     jmp .host_out
 .host_fb:
-    mov esi, unk_str
+    mov esi, os_str
 .host_out:
     call add_str
 
@@ -111,32 +112,42 @@ start:
     mov al, 'm'
     stosb
 
-    ; --- LINE 5: MEMORY ---
+    ; --- LINE 5: MEMORY (/proc/meminfo) ---
     call add_prefix
-    mov r8d, [rbp + 504]        ; mem_unit
-    test r8d, r8d
-    jnz .mem_ok
-    inc r8d
-.mem_ok:
-    mov rax, [rbp + 432]        ; totalram
-    mul r8
-    shr rax, 20
-    mov r9, rax                 ; r9 = total
+    push rdi
+    mov edi, path_mem
+    call read_file
+    pop rdi
+    test eax, eax
+    jle .mem_done
 
-    mov rax, [rbp + 440]        ; freeram
-    add rax, [rbp + 456]        ; + bufferram
-    mul r8
-    shr rax, 20                 ; rax = free
+    mov byte [rbp + rax + 512], 0
+    lea rsi, [rbp + 512]
+
+    ; Line 1 of /proc/meminfo: MemTotal
+    call parse_uint
+    mov r9, rax                 ; r9 = MemTotal in kB
+
+    ; Skip to line 2 (MemFree), then to line 3 (MemAvailable)
+    call next_line
+    call next_line
+    call parse_uint             ; rax = MemAvailable in kB
 
     neg rax
-    add rax, r9                 ; rax = total - free (used)
+    add rax, r9                 ; rax = MemTotal - MemAvailable (Used kB)
+    shr rax, 10                 ; convert kB to MiB
     call add_uint
+
     mov esi, slash_str
     call add_str
-    xchg rax, r9                ; rax = total
+
+    shr r9, 10                  ; convert Total kB to MiB
+    xchg rax, r9
     call add_uint
+
     mov esi, mb_str
     call add_str
+.mem_done:
 
     ; --- LINE 6: SHELL ---
     call add_prefix
@@ -168,13 +179,13 @@ start:
     add rcx, 8
     jmp .env_loop
 .sh_fb:
-    mov esi, unk_str
+    mov esi, os_str
 .sh_out:
     call add_str
 
-; --- LINE 7: TUX FEET + PALETTE ---
-mov rsi, r13                ; points directly to line7 right after tux_art
-call add_str
+    ; --- LINE 7: TUX FEET + PALETTE ---
+    mov rsi, r13
+    call add_str
 
 .pal_loop:
     mov esi, pal_tpl
@@ -192,10 +203,9 @@ call add_str
     lea rsi, [rbp + 1600]
     mov rdx, rdi
     sub rdx, rsi
-    push 1
-    pop rdi
     push SYS_WRITE
     pop rax
+    mov edi, eax
     syscall
 
     ; sys_exit(0)
@@ -208,7 +218,40 @@ call add_str
 ; HELPERS
 ; ==========================================================
 
-; Appends newline (if not first line) + *r13 (padded to 14) + cyan + *r14 (padded to 8) + reset
+; Advances RSI past the next newline character
+next_line:
+    lodsb
+    test al, al
+    jz .done
+    cmp al, 10
+    jne next_line
+.done:
+    ret
+
+; Skips non-digits in RSI and parses an unsigned integer into RAX
+parse_uint:
+    xor eax, eax
+    xor ecx, ecx
+.skip:
+    mov cl, [rsi]
+    test cl, cl
+    jz .done
+    inc rsi
+    sub cl, '0'
+    cmp cl, 9
+    ja .skip
+.digit:
+    imul rax, 10
+    add rax, rcx
+    mov cl, [rsi]
+    sub cl, '0'
+    cmp cl, 9
+    ja .done
+    inc rsi
+    jmp .digit
+.done:
+    ret
+
 add_prefix:
     cmp r13d, tux_art
     je .no_nl
@@ -309,10 +352,9 @@ pal_num   db "0m   ", 0
 
 path_os   db "/etc/os-release", 0
 path_host db "/proc/sys/kernel/hostname", 0
+path_mem  db "/proc/meminfo", 0
 
 os_str    db "Linux", 0
 mb_str    db " MiB", 0
 slash_str db " / ", 0
 h_str     db "h ", 0
-
-unk_str = os_str

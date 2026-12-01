@@ -7,7 +7,7 @@ pure assembly (FASM) with Tux ASCII art and zero external dependencies.
 
 ## Features
 
-- **Exact 1000-byte binary:** Static ELF64 executable built directly with FASM (under 1 KiB).
+- **1075-byte binary:** Static ELF64 executable built directly with FASM.
 - **Zero dependencies:** Communicates directly with the Linux kernel via raw syscalls (`uname`, `sysinfo`, `open`, `read`, `write`).
 - **Single-write output:** Formats the entire output on the stack and flushes it in one `write` call.
 - **System info:** Shows OS, host, kernel, uptime, memory, shell, and terminal color blocks.
